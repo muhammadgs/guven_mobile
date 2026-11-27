@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 8+ adaptive launcher icon, cut from
+     assets/images/logos/guven_mobile_logo.svg: the gradient is drawn as a
+     vector, the white glyph as PNGs. The glyph keeps the logo's proportions
+     at 0.95 of the 72dp viewport so its farthest corner stays inside the
+     66dp safe circle that every launcher mask leaves visible. The glyph is
+     not a vector because its traced path is longer than the 32,767
+     characters a pathData string may hold. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+</adaptive-icon>
