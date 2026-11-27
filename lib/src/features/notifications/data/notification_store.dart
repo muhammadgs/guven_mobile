@@ -69,15 +69,18 @@ class NotificationState {
 
   final NotificationProfile profile;
 
-  /// Per source (`backend`, `tasks`, `attendance`), the keys already
+  /// Per source (`backend`, `tasks`, `attendance`, `completed`, `notes`,
+  /// `protocols`), the keys already
   /// accounted for — shown, or present when the source was first read. A
-  /// source with no entry here has never answered, and its first answer is
-  /// filed silently: installing the app must not replay a month of tasks as
-  /// "new". Kept per source rather than per kind, so a source that fails on
-  /// the first run still gets its own silent first answer later.
+  /// source with no entry here has never answered, and its first answer
+  /// raises no banner: installing the app must not replay a month of tasks
+  /// as "new". Kept per source rather than per kind, so a source that fails
+  /// on the first run still gets its own quiet first answer later.
   final Map<String, List<String>> seen;
 
-  /// Newest first, at most [inboxLimit].
+  /// What the home screen's tray lists: every row the sources have answered
+  /// with, newest first by when it happened, at most [inboxLimit]. Only what
+  /// a banner announced comes in unread; a first answer is listed as read.
   final List<AppNotification> inbox;
 
   /// When the app last polled while open. The background check stands down
@@ -88,7 +91,9 @@ class NotificationState {
   /// user to say no.
   bool permissionAsked;
 
-  static const int inboxLimit = 100;
+  /// Room for the fifty rows each list source is read in, twice over, plus a
+  /// week or so of an owner's check-ins.
+  static const int inboxLimit = 200;
 
   int get unread => inbox.where((AppNotification n) => !n.read).length;
 

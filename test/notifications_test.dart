@@ -52,6 +52,16 @@ Map<String, Object?> _company(List<Map<String, Object?>> employees) =>
       'employees': employees,
     };
 
+AppNotification _inboxRow(String key, DateTime at, {bool read = false}) =>
+    AppNotification(
+      key: key,
+      kind: NotificationKind.general,
+      title: key,
+      body: '',
+      createdAt: at,
+      read: read,
+    );
+
 Map<String, Object?> _task(
   int id, {
   int assignedTo = 150,
@@ -85,6 +95,9 @@ class _Backend {
   Object? notifications = <Object?>[];
   Object? tasks = <Object?>[];
   Object? attendance = _company(<Map<String, Object?>>[]);
+  Object? completed = <Object?>[];
+  Object? notes = <String, Object?>{'items': <Object?>[], 'total': 0};
+  Object? protocols = <String, Object?>{'items': <Object?>[], 'total': 0};
   final Set<String> failing = <String>{};
   final List<String> asked = <String>[];
 
@@ -94,8 +107,15 @@ class _Backend {
     Object? body;
     if (path.endsWith('/notifications/recent')) {
       body = notifications;
+    } else if (path.endsWith('/tasks/detailed') &&
+        request.url.queryParameters['status'] == 'completed') {
+      body = completed;
     } else if (path.endsWith('/tasks/detailed')) {
       body = tasks;
+    } else if (path.endsWith('/notes/')) {
+      body = notes;
+    } else if (path.endsWith('/protocols/')) {
+      body = protocols;
     } else if (path.contains('/attendance/company/')) {
       body = attendance;
     }
@@ -311,6 +331,186 @@ void main() {
     });
   });
 
+  group('the bell\'s other sources', () {
+    Map<String, Object?> done(
+      int id, {
+      int assignedTo = 72,
+      int createdBy = 150,
+      int? updatedBy = 72,
+    }) => <String, Object?>{
+      'id': id,
+      'status': 'completed',
+      'task_title': 'Natural Meat  MMC',
+      'work_type_name': 'Texniki dəstək',
+      'assigned_to': assignedTo,
+      'created_by': createdBy,
+      'updated_by': updatedBy,
+      'creator_name': 'Məhəmməd',
+      'assigned_to_name': 'Vüsal Əsədov',
+      'completed_date': '2026-11-26T11:51:05.922470',
+      'created_at': '2026-11-25T17:31:14.659246',
+    };
+
+    test('a task of mine finished by someone else is news; my own finish '
+        'and other people\'s tasks are not', () {
+      final List<AppNotification>
+      list = NotificationSources.completedTasks(<Object?>[
+        done(1), // I made it, Vüsal finished it.
+        done(2, assignedTo: 150, createdBy: 72, updatedBy: 150), // I did.
+        done(3, assignedTo: 72, createdBy: 72), // Not mine at all.
+        done(4, assignedTo: 150, createdBy: 72, updatedBy: 72), // Closed on me.
+      ], userId: 150);
+      expect(list.map((AppNotification n) => n.key), <String>[
+        'done:1',
+        'done:4',
+      ]);
+      expect(list.first.title, 'Tapşırıq tamamlandı');
+      expect(
+        list.first.body,
+        'Vüsal Əsədov: Natural Meat  MMC — Texniki dəstək',
+      );
+      expect(
+        list.first.createdAt.toUtc(),
+        DateTime.utc(2026, 11, 26, 11, 51, 5, 922),
+      );
+      // Closed by its creator: the creator is who finished it.
+      expect(list.last.body, startsWith('Məhəmməd: '));
+    });
+
+    test('a note shared with me is news, my own note is not', () {
+      final List<AppNotification> list = NotificationSources.incomingNotes(
+        <String, Object?>{
+          'items': <Object?>[
+            <String, Object?>{
+              'id': 29,
+              'title': 'test2',
+              'user_id': 150,
+              'creator_name': 'Məhəmməd',
+              'created_at': '2026-07-14T12:19:37',
+            },
+            <String, Object?>{
+              'id': 28,
+              'title': 'test',
+              'user_id': 253,
+              'creator_name': 'Elmar',
+              'created_at': '2026-07-14T12:18:23',
+            },
+          ],
+          'total': 2,
+        },
+        userId: 150,
+      );
+      expect(list.single.key, 'note:28');
+      expect(list.single.title, 'Sizə yeni qeyd var');
+      expect(list.single.body, 'Elmar tərəfindən: "test"');
+    });
+
+    test('a protocol is news to a participant who did not make it', () {
+      Map<String, Object?> protocol(int id, int by, List<int> people) =>
+          <String, Object?>{
+            'id': id,
+            'title': 'Görüş $id',
+            'created_by': by,
+            'created_by_name': 'Vüsal Əsədov',
+            'created_at': '2026-11-20T10:00:00',
+            'participants': <Object?>[
+              for (final int p in people) <String, Object?>{'user_id': p},
+            ],
+          };
+      final List<AppNotification> list = NotificationSources.protocols(
+        <String, Object?>{
+          'items': <Object?>[
+            protocol(1, 72, <int>[150, 129]), // With me in it.
+            protocol(2, 150, <int>[150]), // Mine.
+            protocol(3, 72, <int>[129]), // Without me.
+          ],
+        },
+        userId: 150,
+      );
+      expect(list.single.key, 'protocol:1');
+      expect(list.single.title, 'Sizə protokol yaradıldı');
+      expect(list.single.body, 'Vüsal Əsədov: "Görüş 1"');
+    });
+
+    test('the open app asks the slow sources every five minutes, a pull '
+        'and the background check always', () async {
+      DateTime now = DateTime(2026, 11, 27, 10);
+      final _Backend backend = _Backend();
+      final MemoryNotificationStore store = MemoryNotificationStore(
+        NotificationState(profile: _employeeProfile),
+      );
+      final NotificationSync sync = NotificationSync(
+        client: ApiClient(tokens: TokenStore(), httpClient: backend.client),
+        store: store,
+        clock: () => now,
+      );
+      int slowAsks() =>
+          backend.asked.where((String p) => p.endsWith('/notes/')).length;
+
+      await sync.run(foreground: true);
+      expect(slowAsks(), 1, reason: 'the first check asks everything');
+      now = now.add(const Duration(minutes: 1));
+      await sync.run(foreground: true);
+      expect(slowAsks(), 1);
+      await sync.run(foreground: true, full: true);
+      expect(slowAsks(), 2, reason: 'a pull asks everything');
+      now = now.add(const Duration(minutes: 5));
+      await sync.run(foreground: true);
+      expect(slowAsks(), 3);
+      await sync.run();
+      expect(slowAsks(), 4, reason: 'the background check asks everything');
+    });
+
+    test(
+      'a shared note joins the list quietly at first, then as news',
+      () async {
+        final _Backend backend = _Backend()
+          ..notes = <String, Object?>{
+            'items': <Object?>[
+              <String, Object?>{
+                'id': 28,
+                'title': 'test',
+                'user_id': 253,
+                'creator_name': 'Elmar',
+                'created_at': '2026-07-14T12:18:23',
+              },
+            ],
+          };
+        final MemoryNotificationStore store = MemoryNotificationStore(
+          NotificationState(profile: _employeeProfile),
+        );
+        final NotificationSync sync = backend.sync(store);
+
+        expect((await sync.run()).fresh, isEmpty);
+        expect(store.state!.inbox.single.key, 'note:28');
+        expect(store.state!.inbox.single.read, isTrue);
+
+        backend.notes = <String, Object?>{
+          'items': <Object?>[
+            <String, Object?>{
+              'id': 30,
+              'title': 'Yeni',
+              'user_id': 253,
+              'creator_name': 'Elmar',
+              'created_at': '2026-11-27T09:00:00',
+            },
+            <String, Object?>{
+              'id': 28,
+              'title': 'test',
+              'user_id': 253,
+              'creator_name': 'Elmar',
+              'created_at': '2026-07-14T12:18:23',
+            },
+          ],
+        };
+        final NotificationSyncResult next = await sync.run();
+        expect(next.fresh.single.key, 'note:30');
+        expect(next.unread, 1);
+        expect(store.state!.inbox.first.key, 'note:30');
+      },
+    );
+  });
+
   group('NotificationSync', () {
     test('the first answer of every source is filed silently', () async {
       final _Backend backend = _Backend()
@@ -327,6 +527,76 @@ void main() {
       expect(first.unread, 0);
       expect(store.state!.seen['tasks'], <String>['task:1']);
       expect(store.state!.seen['backend'], <String>['api:5']);
+      // Listed for the home screen's tray all the same — already read.
+      expect(
+        store.state!.inbox.map((AppNotification n) => n.key),
+        unorderedEquals(<String>['task:1', 'api:5']),
+      );
+      expect(store.state!.inbox.every((AppNotification n) => n.read), isTrue);
+    });
+
+    test('a phone that filed silently before gets its list filled, '
+        'quietly', () async {
+      // An install from before the tray listed the inbox: the sources were
+      // baselined, nothing was kept.
+      final _Backend backend = _Backend()
+        ..tasks = <Object?>[_task(1), _task(2)]
+        ..notifications = <Object?>[
+          <String, Object?>{'id': 5, 'title': 'Köhnə', 'is_read': true},
+        ];
+      final MemoryNotificationStore store = MemoryNotificationStore(
+        NotificationState(
+          profile: _employeeProfile,
+          seen: <String, List<String>>{
+            'tasks': <String>['task:1', 'task:2'],
+            'backend': <String>['api:5'],
+          },
+        ),
+      );
+
+      final NotificationSyncResult result = await backend.sync(store).run();
+      expect(result.fresh, isEmpty, reason: 'no banner for old news');
+      expect(result.unread, 0);
+      expect(
+        store.state!.inbox.map((AppNotification n) => n.key),
+        unorderedEquals(<String>['task:1', 'task:2', 'api:5']),
+      );
+      expect(store.state!.inbox.every((AppNotification n) => n.read), isTrue);
+    });
+
+    test('the inbox is newest first by when things happened', () {
+      final List<AppNotification> inbox = NotificationSync.listed(
+        <AppNotification>[_inboxRow('a', DateTime(2026, 11, 10))],
+        <AppNotification>[
+          _inboxRow('b', DateTime(2026, 11, 20)),
+          _inboxRow('c', DateTime(2026, 11, 1)),
+        ],
+        const <AppNotification>[],
+      );
+      expect(inbox.map((AppNotification n) => n.key), <String>['b', 'a', 'c']);
+    });
+
+    test('a full inbox drops the oldest read row, never an unread one', () {
+      final DateTime start = DateTime(2026, 1, 1);
+      final List<AppNotification> full = <AppNotification>[
+        for (int i = 0; i < NotificationState.inboxLimit; i++)
+          _inboxRow('r$i', start.add(Duration(hours: i + 10)), read: true),
+      ];
+      // Older than everything on file, but news.
+      final AppNotification news = _inboxRow('news', start);
+      final List<AppNotification> inbox = NotificationSync.listed(
+        full,
+        <AppNotification>[news],
+        <AppNotification>[news],
+      );
+      expect(inbox, hasLength(NotificationState.inboxLimit));
+      expect(inbox.last.key, 'news');
+      expect(inbox.last.read, isFalse);
+      expect(
+        inbox.map((AppNotification n) => n.key),
+        isNot(contains('r0')),
+        reason: 'the oldest read row made room',
+      );
     });
 
     test('then a new task is news, once', () async {
@@ -343,7 +613,13 @@ void main() {
         'task:2',
       ]);
       expect(second.unread, 1);
-      expect(store.state!.inbox.single.key, 'task:2');
+      expect(
+        store.state!.inbox
+            .where((AppNotification n) => !n.read)
+            .map((AppNotification n) => n.key),
+        <String>['task:2'],
+      );
+      expect(store.state!.inbox, hasLength(2));
 
       final NotificationSyncResult third = await sync.run();
       expect(third.fresh, isEmpty);
@@ -351,7 +627,7 @@ void main() {
 
       expect(await sync.markAllRead(), 0);
       expect(store.state!.unread, 0);
-      expect(store.state!.inbox.single.read, isTrue);
+      expect(store.state!.inbox.every((AppNotification n) => n.read), isTrue);
     });
 
     test('a source that failed at first is still baselined later', () async {

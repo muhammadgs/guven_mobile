@@ -1,25 +1,26 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:guven_mobile/src/features/home/domain/activity.dart';
-import 'package:guven_mobile/src/features/home/presentation/widgets/activity_panel.dart';
+import 'package:guven_mobile/src/features/home/presentation/widgets/notification_panel.dart';
+import 'package:guven_mobile/src/features/notifications/domain/app_notification.dart';
 import 'package:guven_mobile/src/features/shell/presentation/widgets/guven_glass_bottom_bar.dart';
 import 'package:guven_mobile/src/shared/glass/app_glass.dart';
 
 void main() {
-  testWidgets('activity text and its real glass travel together', (
+  testWidgets('notification text and its real glass travel together', (
     WidgetTester tester,
   ) async {
     tester.view.physicalSize = const Size(390, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
 
-    final List<Activity> activities = List<Activity>.generate(
+    final List<AppNotification> notifications = List<AppNotification>.generate(
       12,
-      (int index) => Activity(
-        kind: ActivityKind.task,
-        title: 'Activity $index',
-        subtitle: 'Owner $index',
-        happenedAt: DateTime(2026),
+      (int index) => AppNotification(
+        key: 'api:$index',
+        kind: NotificationKind.general,
+        title: 'Notification $index',
+        body: 'Message $index',
+        createdAt: DateTime(2026),
       ),
     );
     await tester.pumpWidget(
@@ -28,8 +29,8 @@ void main() {
           child: SizedBox(
             width: 390,
             height: 500,
-            child: ActivityPanel(
-              activities: activities,
+            child: NotificationPanel(
+              notifications: notifications,
               loading: false,
               error: null,
               onRetry: () {},
@@ -43,7 +44,7 @@ void main() {
     final Finder glass = find.byType(AppGlassSurface);
     expect(glass, findsAtLeastNWidgets(2));
 
-    final Finder rowText = find.text('Activity 2');
+    final Finder rowText = find.text('Notification 2');
     final Finder rowGlass = find.ancestor(
       of: rowText,
       matching: find.byType(AppGlassSurface),

@@ -39,7 +39,7 @@ class ComingSoonTab extends StatelessWidget {
             boxShadow: kTrayLift,
           ),
           child: AppGlassSurface(
-            style: glassAtRadius(kActivityTrayGlass, radius),
+            style: glassAtRadius(kNotificationTrayGlass, radius),
             cornerRadius: radius,
             child: Padding(
               padding: EdgeInsets.symmetric(

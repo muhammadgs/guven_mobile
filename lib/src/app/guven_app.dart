@@ -215,7 +215,10 @@ class _RootFlowState extends State<_RootFlow>
             offstage: lock.covered,
             child: TickerMode(
               enabled: !lock.covered,
-              child: MainShell(active: lock.shellActive),
+              child: MainShell(
+                active: lock.shellActive,
+                notifications: widget.notifications,
+              ),
             ),
           ),
         },

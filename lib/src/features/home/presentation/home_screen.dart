@@ -10,10 +10,12 @@ import '../../attendance/presentation/attendance_reminder.dart';
 import '../../attendance/presentation/widgets/attendance_card.dart';
 import '../../attendance/presentation/widgets/profile_button.dart';
 import '../../auth/application/session_controller.dart';
+import '../../notifications/application/notification_controller.dart';
+import '../../notifications/domain/app_notification.dart';
 import '../application/home_controller.dart';
 import '../domain/home_snapshot.dart';
-import 'widgets/activity_panel.dart';
 import 'widgets/home_glass.dart';
+import 'widgets/notification_panel.dart';
 import 'widgets/stat_pill.dart';
 
 /// Əsas səhifə — the same screen for an owner and for an employee.
@@ -23,16 +25,23 @@ import 'widgets/stat_pill.dart';
 /// the caller's own company, so there is nothing role-specific left to branch
 /// on here.
 ///
-/// Nothing in this screen scrolls except the activity list: the greeting and
-/// the three counts are the fixed frame, and the tray takes whatever height is
-/// left over.
+/// Nothing in this screen scrolls except the notification list: the greeting
+/// and the three counts are the fixed frame, and the tray takes whatever
+/// height is left over. The tray lists the app's notification inbox — what
+/// the backend filed, tasks assigned to the user, and for an owner today's
+/// check-ins — the way the website's bell gathers its list.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({
     super.key,
     required this.bottomReserve,
     this.active = true,
     this.attendance,
+    this.notifications,
   });
+
+  /// Keeps the notification inbox the tray lists, and runs the check a pull
+  /// asks for. Null in tests that do not need it: the tray is then empty.
+  final NotificationController? notifications;
 
   /// Vertical space the nav bar occupies, which this screen must keep clear.
   /// Passed in rather than measured, because the bar floats over the page
@@ -122,16 +131,34 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  /// A pull, or the retry under an error: the counts and the notifications
+  /// together. The notification check is the one the open app runs every
+  /// minute anyway, so this only brings it forward.
+  Future<void> _refresh() async {
+    await Future.wait(<Future<void>>[
+      _controller!.load(),
+      if (widget.notifications case final NotificationController n)
+        n.check(full: true),
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) {
     final SessionController session = SessionScope.of(context);
     final HomeController home = _controller!;
+    final NotificationController? notifications = widget.notifications;
     final EdgeInsets safe = MediaQuery.paddingOf(context);
 
     return ListenableBuilder(
-      listenable: home,
+      listenable: Listenable.merge(<Listenable>[
+        home,
+        if (notifications != null) notifications.inbox,
+      ]),
       builder: (BuildContext context, _) {
         final HomeSnapshot data = home.snapshot;
+        final List<AppNotification>? inbox = notifications == null
+            ? const <AppNotification>[]
+            : notifications.inbox.value;
         // Every count is unknown until the first load lands, and the three
         // pills say so together rather than one at a time.
         final bool pending = !home.hasLoaded;
@@ -180,15 +207,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 child: Padding(
                   padding: EdgeInsets.symmetric(horizontal: side),
                   child: RefreshIndicator(
-                    onRefresh: home.load,
+                    onRefresh: _refresh,
                     edgeOffset: scaled(context, 8),
                     color: kGlassInk,
                     backgroundColor: const Color(0xE6FFFFFF),
-                    child: ActivityPanel(
-                      activities: data.activities,
-                      loading: home.isLoading && !home.hasLoaded,
-                      error: home.error,
-                      onRetry: home.load,
+                    child: NotificationPanel(
+                      notifications: inbox ?? const <AppNotification>[],
+                      // Waiting on the first notification check — unless
+                      // the counts already failed, which says more.
+                      loading: inbox == null && home.error == null,
+                      // Rows on file are worth more than an error message:
+                      // they are still true, and the pull will refresh them.
+                      error: inbox == null || inbox.isEmpty ? home.error : null,
+                      onRetry: _refresh,
                     ),
                   ),
                 ),

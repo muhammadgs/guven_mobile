@@ -28,7 +28,7 @@ export '../../../../shared/glass/app_glass.dart'
 /// bright translucent surface vibrates.
 const Color kGlassInk = Color(0xFF0C1017);
 
-/// The second line of an activity row, and any other supporting text.
+/// The second line of a notification row, and any other supporting text.
 const Color kGlassInkMuted = Color(0xB2121A26);
 
 /// A stat row — `Əməkdaşlarım · 12`.
@@ -41,27 +41,28 @@ const AppGlassStyle kStatPillGlass = AppGlassStyle(
   blur: 2,
 );
 
-/// The tray the activity rows sit in.
+/// The tray the notification rows sit in.
 ///
 /// Faint on purpose. It is a surface *under* other surfaces, and every point
 /// of tint it adds is one the rows above have to out-shout to stay legible.
-const AppGlassStyle kActivityTrayGlass = AppGlassStyle(
+const AppGlassStyle kNotificationTrayGlass = AppGlassStyle(
   cornerRadius: 38,
   glassColor: Color(0x0F000000),
   blur: 3,
 );
 
-/// One activity inside that tray.
+/// One notification inside that tray.
 ///
 /// Frosted glass over frosted glass. Six of these sit stacked a few points
 /// apart, so the rim is what tells them apart at all.
-const AppGlassStyle kActivityRowGlass = AppGlassStyle(
+const AppGlassStyle kNotificationRowGlass = AppGlassStyle(
   cornerRadius: 26,
   glassColor: Color(0x42FFFFFF),
   blur: 0,
 );
 
-/// The bottom bar's capsule: see-through glass with the activity rows' tint.
+/// The bottom bar's capsule: see-through glass with the notification rows'
+/// tint.
 /// Until 2026-11-13 it was 56% white, which read as a solid white bar.
 const AppGlassStyle kNavBarGlass = AppGlassStyle(
   cornerRadius: 34,
@@ -111,7 +112,8 @@ const List<BoxShadow> kGlassLift = <BoxShadow>[
   ),
 ];
 
-/// Under the activity tray — wider and softer, because it is a bigger object.
+/// Under the notification tray — wider and softer, because it is a bigger
+/// object.
 const List<BoxShadow> kTrayLift = <BoxShadow>[
   BoxShadow(
     color: Color(0x14264872),

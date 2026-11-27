@@ -6,6 +6,7 @@ import '../../../core/network/token_store.dart';
 import '../../auth/application/session_controller.dart';
 import '../../auth/domain/auth_user.dart';
 import '../data/notification_store.dart';
+import '../domain/app_notification.dart';
 import 'notification_background.dart';
 import 'notification_presenter.dart';
 import 'notification_sync.dart';
@@ -51,6 +52,12 @@ class NotificationController with WidgetsBindingObserver {
   /// notifications page and task routing to pick up later.
   final ValueNotifier<String?> lastTapped = ValueNotifier<String?>(null);
 
+  /// What the home screen's tray lists — the inbox, newest first, as of the
+  /// last check. Null until there is something to say: the signed-in
+  /// account's file has rows on it, or the first check has finished.
+  final ValueNotifier<List<AppNotification>?> inbox =
+      ValueNotifier<List<AppNotification>?>(null);
+
   Timer? _timer;
   bool _started = false;
   bool _configured = false;
@@ -92,6 +99,10 @@ class NotificationController with WidgetsBindingObserver {
     final SessionStatus status = _session.status;
     final AuthUser? user = _session.user;
     final bool changed = status != _status || user?.id != _userId;
+    // Another account's rows must not stay on screen while this one's load.
+    if (user?.id != null && _userId != null && user?.id != _userId) {
+      inbox.value = null;
+    }
     _status = status;
     _userId = user?.id;
     if (!changed) return;
@@ -142,6 +153,9 @@ class NotificationController with WidgetsBindingObserver {
       }
     }
     _configured = true;
+    // What is on file shows at once — offline too — and the check below
+    // brings it up to date.
+    if ((await _store.load())?.inbox.isNotEmpty ?? false) await _publish();
     await _scheduler.start();
     if (_resumed) {
       _startTimer();
@@ -154,6 +168,7 @@ class NotificationController with WidgetsBindingObserver {
     final bool wasConfigured = _configured;
     _configured = false;
     _stopTimer();
+    inbox.value = null;
     final NotificationState? saved = await _store.load();
     if (!wasConfigured && saved == null) return;
     await _scheduler.stop();
@@ -161,11 +176,15 @@ class NotificationController with WidgetsBindingObserver {
     await _presenter.clearAll();
   }
 
-  /// One check from the open app. Public so a pull-to-refresh can call it.
-  Future<void> check() async {
+  /// One check from the open app. Public so a pull-to-refresh can call it,
+  /// with [full] to ask the slow sources too.
+  Future<void> check({bool full = false}) async {
     if (!_configured) return;
     try {
-      final NotificationSyncResult result = await _sync.run(foreground: true);
+      final NotificationSyncResult result = await _sync.run(
+        foreground: true,
+        full: full,
+      );
       if (!_configured) return; // Signed out while it ran.
       int badge = result.unread;
       if (_shellActive && _resumed) badge = await _sync.markAllRead();
@@ -176,6 +195,26 @@ class NotificationController with WidgetsBindingObserver {
       }
     } catch (error) {
       debugPrint('GUVEN_NOTIFY check failed: $error');
+    }
+    // Even after a failure: the rows on file are still worth listing, and a
+    // tray waiting on this check should stop waiting.
+    if (_configured) await _publish();
+  }
+
+  /// Hands the inbox on file to [inbox].
+  Future<void> _publish() async {
+    try {
+      final NotificationState? state = await _store.load();
+      if (!_configured) return;
+      inbox.value = List<AppNotification>.unmodifiable(
+        <AppNotification>[...?state?.inbox]..sort(
+          (AppNotification a, AppNotification b) =>
+              b.createdAt.compareTo(a.createdAt),
+        ),
+      );
+    } catch (error) {
+      debugPrint('GUVEN_NOTIFY inbox unreadable: $error');
+      inbox.value ??= const <AppNotification>[];
     }
   }
 
@@ -240,5 +279,6 @@ class NotificationController with WidgetsBindingObserver {
       _session.removeListener(_onSession);
     }
     lastTapped.dispose();
+    inbox.dispose();
   }
 }

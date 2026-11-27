@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 import '../../../core/network/api_client.dart';
 import '../../../core/network/api_exception.dart';
 import '../data/notification_store.dart';
@@ -30,11 +32,19 @@ class NotificationSyncResult {
 /// for the open app's minute-by-minute check and for the background check the
 /// operating system wakes every quarter of an hour.
 ///
-/// Three sources, the website's own:
+/// The website's bell's sources, plus the owner's attendance:
 /// * `GET /notifications/recent` — what the backend filed for this user;
 /// * `GET /tasks/detailed` — a task assigned to me that I have not seen;
 /// * `GET /attendance/company/{code}/history` — for the owner only, today's
-///   check-ins and check-outs of everyone else.
+///   check-ins and check-outs of everyone else;
+/// * `GET /tasks/detailed?status=completed` — my task, finished by someone
+///   else;
+/// * `GET /notes/` — a note somebody shared with me;
+/// * `GET /protocols/` — a protocol somebody made with me in it.
+///
+/// The last three are slow news and heavy answers, so the open app asks for
+/// them every [slowEvery] rather than every minute; the background check and
+/// a pull ask for everything.
 class NotificationSync {
   NotificationSync({
     required this._client,
@@ -57,23 +67,49 @@ class NotificationSync {
   /// is never forgotten and announced again.
   static const int _seenLimit = 400;
 
+  /// How often the open app asks the slow sources.
+  static const Duration slowEvery = Duration(minutes: 5);
+
   Future<NotificationSyncResult>? _running;
+
+  /// When this instance last asked the slow sources. The background check
+  /// builds a new instance every time, so it always asks.
+  DateTime? _slowAt;
 
   /// Runs one check. Overlapping calls share the one in flight.
   ///
   /// [foreground] marks the open app's own checks: it stamps the beat that
-  /// keeps the background check out of the way.
-  Future<NotificationSyncResult> run({bool foreground = false}) {
-    return _running ??= _run(foreground: foreground).whenComplete(() {
-      _running = null;
-    });
+  /// keeps the background check out of the way, and asks the slow sources
+  /// only every [slowEvery] — unless [full], which a pull asks for.
+  Future<NotificationSyncResult> run({
+    bool foreground = false,
+    bool full = false,
+  }) {
+    return _running ??= _run(foreground: foreground, full: full).whenComplete(
+      () {
+        _running = null;
+      },
+    );
   }
 
-  Future<NotificationSyncResult> _run({required bool foreground}) async {
+  Future<NotificationSyncResult> _run({
+    required bool foreground,
+    required bool full,
+  }) async {
     final NotificationState? before = await _store.load();
     if (before == null) return NotificationSyncResult.none;
     final NotificationProfile profile = before.profile;
     final String? company = profile.companyCode;
+    final DateTime started = _clock();
+    final DateTime? slowAt = _slowAt;
+    final bool slow =
+        full ||
+        !foreground ||
+        slowAt == null ||
+        started.difference(slowAt) >= slowEvery;
+    if (slow) _slowAt = started;
+    Future<Object?> slowly(String endpoint, Map<String, String> query) =>
+        slow ? _ask(endpoint, query) : Future<Object?>.value(_skipped);
 
     final List<Object?> answers = await Future.wait(<Future<Object?>>[
       _ask('/notifications/recent', <String, String>{'limit': '50'}),
@@ -89,6 +125,16 @@ class NotificationSync {
         )
       else
         Future<Object?>.value(_skipped),
+      slowly('/tasks/detailed', <String, String>{
+        'page': '1',
+        'limit': '50',
+        'status': 'completed',
+      }),
+      slowly('/notes/', <String, String>{
+        'is_archived': 'false',
+        'limit': '50',
+      }),
+      slowly('/protocols/', <String, String>{'limit': '50'}),
     ]);
 
     // Read again: the requests took a while, and the other side — the app or
@@ -100,13 +146,24 @@ class NotificationSync {
     }
 
     final DateTime now = _clock();
+    // Everything the sources answered with, news or not — the inbox lists it
+    // all, the way the website's bell does.
+    final List<AppNotification> found = <AppNotification>[];
+    List<AppNotification> file(
+      String source,
+      List<AppNotification> candidates, {
+      bool Function(String key)? keep,
+    }) {
+      found.addAll(candidates);
+      return _file(state, source, candidates, keep: keep);
+    }
+
     final List<AppNotification> fresh =
         <AppNotification>[
           if (answers[0] != _failed)
-            ..._file(state, 'backend', NotificationSources.backend(answers[0])),
+            ...file('backend', NotificationSources.backend(answers[0])),
           if (answers[1] != _failed)
-            ..._file(
-              state,
+            ...file(
               'tasks',
               NotificationSources.assignedTasks(
                 answers[1],
@@ -114,8 +171,7 @@ class NotificationSync {
               ),
             ),
           if (answers[2] != _failed && answers[2] != _skipped)
-            ..._file(
-              state,
+            ...file(
               'attendance',
               NotificationSources.companyAttendance(
                 answers[2],
@@ -124,22 +180,36 @@ class NotificationSync {
               ),
               keep: (String key) => _isRecentAttendance(key, now),
             ),
+          if (_answered(answers[3]))
+            ...file(
+              'completed',
+              NotificationSources.completedTasks(
+                answers[3],
+                userId: profile.userId,
+              ),
+            ),
+          if (_answered(answers[4]))
+            ...file(
+              'notes',
+              NotificationSources.incomingNotes(
+                answers[4],
+                userId: profile.userId,
+              ),
+            ),
+          if (_answered(answers[5]))
+            ...file(
+              'protocols',
+              NotificationSources.protocols(answers[5], userId: profile.userId),
+            ),
         ]..sort(
           (AppNotification a, AppNotification b) =>
               a.createdAt.compareTo(b.createdAt),
         );
 
-    final Set<String> filed = <String>{
-      for (final AppNotification n in state.inbox) n.key,
-    };
-    final List<AppNotification> inbox = <AppNotification>[
-      for (final AppNotification n in fresh.reversed)
-        if (!filed.contains(n.key)) n,
-      ...state.inbox,
-    ];
+    final List<AppNotification> inbox = listed(state.inbox, found, fresh);
     state.inbox
       ..clear()
-      ..addAll(inbox.take(NotificationState.inboxLimit));
+      ..addAll(inbox);
     if (foreground) state.foregroundBeat = now;
     await _store.save(state);
 
@@ -160,6 +230,48 @@ class NotificationSync {
       ..addAll(read);
     await _store.save(state);
     return 0;
+  }
+
+  /// The inbox after a check: what it held, plus every row the sources
+  /// answered with that it did not, newest first.
+  ///
+  /// Only [fresh] rows — the ones a banner is about to announce — come in
+  /// unread. The rest are listed already read: a source's first answer, a
+  /// row read on the website, and, on a phone that was filing silently before
+  /// the home screen listed the inbox, everything that went by unlisted. They
+  /// belong in the list, not on the badge.
+  ///
+  /// A row already listed keeps its own read state. Past
+  /// [NotificationState.inboxLimit], the oldest read rows go first; an unread
+  /// one is never dropped while a read one is left to drop.
+  @visibleForTesting
+  static List<AppNotification> listed(
+    List<AppNotification> inbox,
+    List<AppNotification> found,
+    List<AppNotification> fresh,
+  ) {
+    final Set<String> news = <String>{
+      for (final AppNotification n in fresh) n.key,
+    };
+    final Map<String, AppNotification> byKey = <String, AppNotification>{
+      for (final AppNotification n in inbox) n.key: n,
+    };
+    for (final AppNotification n in found) {
+      byKey.putIfAbsent(
+        n.key,
+        () => news.contains(n.key) || n.read ? n : n.markedRead(),
+      );
+    }
+    final List<AppNotification> list = byKey.values.toList()
+      ..sort(
+        (AppNotification a, AppNotification b) =>
+            b.createdAt.compareTo(a.createdAt),
+      );
+    while (list.length > NotificationState.inboxLimit) {
+      final int oldestRead = list.lastIndexWhere((AppNotification n) => n.read);
+      list.removeAt(oldestRead < 0 ? list.length - 1 : oldestRead);
+    }
+    return list;
   }
 
   /// What [source] has that [state] has not accounted for yet — and accounts
@@ -216,12 +328,15 @@ class NotificationSync {
     }
   }
 
+  static bool _answered(Object? answer) =>
+      answer != _failed && answer != _skipped;
+
   /// A source that did not answer. Nothing is filed for it, so its rows are
   /// still new when it answers next time.
   static const Object _failed = _Marker('failed');
 
-  /// A source this account does not have — attendance, for anyone but an
-  /// owner.
+  /// A source not asked this time: attendance, for anyone but an owner, or
+  /// a slow source between its turns. Nothing is filed for it.
   static const Object _skipped = _Marker('skipped');
 }
 

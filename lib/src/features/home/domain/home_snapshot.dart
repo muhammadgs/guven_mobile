@@ -1,19 +1,18 @@
-import 'activity.dart';
-
-/// Everything the home screen shows, as of one refresh.
+/// The home screen's three counts, as of one refresh.
+///
+/// The notification tray under them is not part of it: it lists the app's
+/// notification inbox, which `NotificationController` keeps.
 class HomeSnapshot {
   const HomeSnapshot({
     required this.employeeCount,
     required this.companyCount,
     required this.activeTaskCount,
-    required this.activities,
   });
 
   const HomeSnapshot.empty()
-      : employeeCount = 0,
-        companyCount = 0,
-        activeTaskCount = 0,
-        activities = const <Activity>[];
+    : employeeCount = 0,
+      companyCount = 0,
+      activeTaskCount = 0;
 
   /// Active people in the user's own company.
   final int employeeCount;
@@ -24,7 +23,4 @@ class HomeSnapshot {
   /// Everything in the task manager that is not finished, cancelled or
   /// archived.
   final int activeTaskCount;
-
-  /// Newest first.
-  final List<Activity> activities;
 }

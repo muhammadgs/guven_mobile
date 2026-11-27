@@ -96,12 +96,7 @@ abstract final class NotificationSources {
           key: 'task:$id',
           kind: NotificationKind.task,
           title: 'Sizə yeni tapşırıq yaradıldı',
-          body: switch ((from, what.isEmpty)) {
-            (final String name, false) => '$name: $what',
-            (final String name, true) => '$name tərəfindən',
-            (null, false) => what,
-            (null, true) => 'Tapşırıqlar bölməsində baxın',
-          },
+          body: _byWhom(from, what),
           createdAt:
               readDate(row, const <String>['created_at']) ?? DateTime.now(),
           target: id,
@@ -109,6 +104,187 @@ abstract final class NotificationSources {
       );
     }
     return out;
+  }
+
+  /// `GET /tasks/detailed?status=completed` — tasks of [userId]'s that
+  /// somebody else finished.
+  ///
+  /// The website's bell tells the creator and the executor both. A task the
+  /// user finished themselves is not news to them, so it is left out: the
+  /// row names no `completed_by`, but `updated_by` is whoever made the last
+  /// change, and for a finished task that is whoever finished it.
+  static List<AppNotification> completedTasks(
+    Object? response, {
+    required int userId,
+  }) {
+    final List<AppNotification> out = <AppNotification>[];
+    for (final Map<String, Object?> row in asRows(response)) {
+      final String? id = readString(row, const <String>['id', 'task_id']);
+      if (id == null) continue;
+      final String? status = readString(row, const <String>['status']);
+      if (status != null && status != 'completed') continue;
+      final int? executor = readInt(row, const <String>[
+        'assigned_to',
+        'executor_user_id',
+      ]);
+      final int? creator = readInt(row, const <String>[
+        'created_by',
+        'creator_id',
+        'assigned_by',
+        'user_id',
+      ]);
+      if (executor != userId && creator != userId) continue;
+      final int? finisher = readInt(row, const <String>[
+        'completed_by',
+        'updated_by',
+      ]);
+      if (finisher == userId) continue;
+
+      final String? by = finisher != null && finisher == creator
+          ? readString(row, const <String>['creator_name', 'created_by_name'])
+          : readString(row, const <String>[
+              'completed_by_name',
+              'assigned_to_name',
+              'executor_name',
+            ]);
+      final String what = <String?>[
+        readString(row, const <String>[
+          'task_title',
+          'company_name',
+          'target_company_name',
+        ]),
+        readString(row, const <String>['work_type_name']),
+      ].whereType<String>().join(' — ');
+      out.add(
+        AppNotification(
+          key: 'done:$id',
+          kind: NotificationKind.task,
+          title: 'Tapşırıq tamamlandı',
+          body: _byWhom(by, what),
+          createdAt:
+              readDate(row, const <String>[
+                'completed_date',
+                'completed_at',
+                'updated_at',
+              ]) ??
+              DateTime.now(),
+          target: id,
+        ),
+      );
+    }
+    return out;
+  }
+
+  /// `GET /notes/` — notes somebody else shared with [userId].
+  ///
+  /// The list holds the user's own notes and the ones shared with them; the
+  /// website's bell announces the second kind, by owner: `user_id` is not me.
+  static List<AppNotification> incomingNotes(
+    Object? response, {
+    required int userId,
+  }) {
+    final List<AppNotification> out = <AppNotification>[];
+    for (final Map<String, Object?> row in asRows(
+      response,
+      keys: const <String>['notes'],
+    )) {
+      final String? id = readString(row, const <String>['id', 'note_id']);
+      if (id == null) continue;
+      final int? owner = readInt(row, const <String>['user_id', 'created_by']);
+      if (owner == null || owner == userId) continue;
+      if (readBool(row, const <String>['is_archived']) == true) continue;
+
+      final String from =
+          readString(row, const <String>[
+            'creator_name',
+            'sender_name',
+            'user_name',
+            'shared_by_name',
+          ]) ??
+          'Əməkdaş';
+      final String title =
+          readString(row, const <String>['title']) ?? 'Adsız qeyd';
+      out.add(
+        AppNotification(
+          key: 'note:$id',
+          kind: NotificationKind.general,
+          title: 'Sizə yeni qeyd var',
+          body: '$from tərəfindən: "$title"',
+          createdAt:
+              readDate(row, const <String>['shared_at', 'created_at']) ??
+              DateTime.now(),
+          target: id,
+        ),
+      );
+    }
+    return out;
+  }
+
+  /// `GET /protocols/` — protocols somebody else made with [userId] among
+  /// their participants.
+  ///
+  /// The website's bell means to announce exactly these ("participant but
+  /// not the creator"). A protocol whose answer carries no participant list
+  /// is counted in on the creator rule alone, as the site does.
+  static List<AppNotification> protocols(
+    Object? response, {
+    required int userId,
+  }) {
+    final List<AppNotification> out = <AppNotification>[];
+    for (final Map<String, Object?> row in asRows(
+      response,
+      keys: const <String>['protocols'],
+    )) {
+      final String? id = readString(row, const <String>['id', 'protocol_id']);
+      if (id == null) continue;
+      final int? creator = readInt(row, const <String>[
+        'created_by',
+        'creator_id',
+        'user_id',
+      ]);
+      if (creator == userId) continue;
+      final Object? people = row['participants'];
+      if (people is List &&
+          !people.any(
+            (Object? p) =>
+                p is Map &&
+                readInt(asMap(p), const <String>[
+                      'user_id',
+                      'participant_id',
+                    ]) ==
+                    userId,
+          )) {
+        continue;
+      }
+
+      final String from =
+          readString(row, const <String>['created_by_name', 'creator_name']) ??
+          'Əməkdaş';
+      final String title =
+          readString(row, const <String>['title']) ?? 'Adsız protokol';
+      out.add(
+        AppNotification(
+          key: 'protocol:$id',
+          kind: NotificationKind.general,
+          title: 'Sizə protokol yaradıldı',
+          body: '$from: "$title"',
+          createdAt:
+              readDate(row, const <String>['created_at']) ?? DateTime.now(),
+          target: id,
+        ),
+      );
+    }
+    return out;
+  }
+
+  /// `Ad: Şirkət — İş növü`, with whichever half is known.
+  static String _byWhom(String? name, String what) {
+    return switch ((name, what.isEmpty)) {
+      (final String name, false) => '$name: $what',
+      (final String name, true) => '$name tərəfindən',
+      (null, false) => what,
+      (null, true) => 'Tapşırıqlar bölməsində baxın',
+    };
   }
 
   /// `GET /attendance/company/{code}/history?days=1` — today's check-ins and

@@ -10,6 +10,7 @@ import '../../../shared/layout.dart';
 import '../../../shared/widgets/app_background.dart';
 import '../../database/presentation/database_screen.dart';
 import '../../home/presentation/home_screen.dart';
+import '../../notifications/application/notification_controller.dart';
 import '../../settings/presentation/settings_screen.dart';
 import '../../tasks/presentation/tasks_screen.dart';
 import '../data/nav_layout_store.dart';
@@ -34,7 +35,12 @@ class MainShell extends StatefulWidget {
     this.store,
     this.pageBuilder,
     this.active = true,
+    this.notifications,
   });
+
+  /// The notification inbox and its check — handed to the home screen, whose
+  /// tray lists them.
+  final NotificationController? notifications;
 
   /// False while the passcode lock is over the shell — built and loading
   /// underneath, but not to start anything that greets the user (the
@@ -383,6 +389,7 @@ class _MainShellState extends State<MainShell> with TickerProviderStateMixin {
       ShellDestination.home => HomeScreen(
         bottomReserve: reserve,
         active: widget.active && _current == ShellDestination.home,
+        notifications: widget.notifications,
       ),
       ShellDestination.tasks => TasksScreen(
         bottomReserve: reserve,
